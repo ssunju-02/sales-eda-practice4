@@ -1,7 +1,6 @@
 """
 [실습 4] 시각화 4종 · 통계 검정 · sklearn Pipeline
 
-프로그램 설명
 ------------
 sales_100k.csv(10만 건 규모의 판매 데이터, 실습 3과 동일 파일)를 대상으로
   1) 2x2 서브플롯(fig, axes = plt.subplots(2, 2))에 히스토그램+KDE / 박스플롯 /
@@ -25,6 +24,8 @@ R^2가 자명하게 1에 가까워진다. 이런 데이터 누수를 피하기 �
 --------
 - v1.0 (2026-08-07): 최초 작성. 시각화 4종, t-test/카이제곱 검정, sklearn Pipeline
   학습·저장·재로딩, Plotly 인터랙티브 차트 저장 구현.
+- v1.1 (2026-08-07): 함수별 입력 데이터 검증(필수 컬럼/표본 크기/분할표 크기 등)과
+  예외 처리를 보강.
 """
 
 import sys
@@ -59,6 +60,15 @@ def load_data(path: str) -> pd.DataFrame:
         df = pd.read_csv(path)
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"CSV 파일을 찾을 수 없습니다: {path}") from exc
+
+    required_cols = {
+        "order_date", "region", "category", "quantity", "unit_price",
+        "payment_method", "customer_age", "customer_gender", "amount",
+    }
+    missing_cols = required_cols - set(df.columns)
+    if missing_cols:
+        raise KeyError(f"CSV에 필요한 컬럼이 없습니다: {sorted(missing_cols)}")
+
     df["order_date"] = pd.to_datetime(df["order_date"])
     return df
 
@@ -101,6 +111,10 @@ def run_ttest_seoul_busan(df: pd.DataFrame) -> tuple[float, float]:
     """서울 vs 부산 평균 매출 차이를 독립표본 t-test로 검정한다."""
     seoul = df.loc[df["region"] == "서울", "amount"].dropna()
     busan = df.loc[df["region"] == "부산", "amount"].dropna()
+    if len(seoul) < 2 or len(busan) < 2:
+        raise ValueError(
+            f"t-test를 수행하기에 표본이 부족합니다 (서울={len(seoul)}건, 부산={len(busan)}건, 각 2건 이상 필요)"
+        )
 
     t_stat, p_value = stats.ttest_ind(seoul, busan, equal_var=False)
     is_significant = p_value < ALPHA
@@ -119,6 +133,10 @@ def run_chi2_region_category(df: pd.DataFrame) -> tuple[float, float]:
     """region x category 분할표를 만들어 카이제곱 독립성 검정을 수행한다."""
     sub = df.dropna(subset=["region", "category"])
     contingency = pd.crosstab(sub["region"], sub["category"])
+    if contingency.shape[0] < 2 or contingency.shape[1] < 2:
+        raise ValueError(
+            f"카이제곱 검정을 수행하기에 분할표 크기가 부족합니다 (shape={contingency.shape}, 최소 2x2 필요)"
+        )
 
     chi2, p_value, dof, _expected = stats.chi2_contingency(contingency)
     is_significant = p_value < ALPHA
@@ -139,6 +157,9 @@ def build_and_run_pipeline(df: pd.DataFrame, model_path: Path) -> Pipeline:
     target_col = "amount"
 
     data = df.dropna(subset=feature_cols_num + feature_cols_cat + [target_col]).copy()
+    if len(data) < 10:
+        raise ValueError(f"Pipeline 학습에 사용할 데이터가 부족합니다 (결측치 제거 후 {len(data)}건, 최소 10건 필요)")
+
     X = data[feature_cols_num + feature_cols_cat]
     y = data[target_col]
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
@@ -188,6 +209,9 @@ def build_and_run_pipeline(df: pd.DataFrame, model_path: Path) -> Pipeline:
 def plot_region_category_sales(df: pd.DataFrame, save_path: Path) -> None:
     """지역·카테고리별 총매출을 Plotly Express 막대 차트로 그려 HTML로 저장한다."""
     sub = df.dropna(subset=["region", "category"])
+    if sub.empty:
+        raise ValueError("region/category 결측치를 제외하고 나니 차트로 그릴 데이터가 없습니다")
+
     agg = sub.groupby(["region", "category"], as_index=False)["amount"].sum()
 
     fig = px.bar(
